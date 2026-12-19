@@ -164,11 +164,44 @@ Edit: Koden må ha funkat men lint steget visade att Claude kallade på `setStat
 
 ### Kundinloggning med Google (Issue #25)
 
-Kunder kan logga in med sitt Google-konto via OAuth 2.0. Inloggade kunder ser sin orderhistorik under "Mina sidor". Befintlig lösenordsinloggning finns kvar som ett andra alternativ.
+Kunder kan logga in med sitt Google-konto via OAuth 2.0. Inloggade kunder ser sin orderhistorik under "Mina sidor". Befintlig lösenordsinloggning finns kvar som ett andra alternativ. Båda sätten slutar nu med samma server-session.
 
-**Designbeslut: session-cookie istället för JWT**
+**Inloggningsflödet**
 
-Shoppens befintliga inloggning (användarnamn + lösenord) använde redan en session-cookie. Google-inloggningen återanvänder samma mekanism: callback:en sätter exakt samma cookie med användarens ID. Det innebär att `getCurrentUser()`, varukorg, checkout och logout fungerar identiskt oavsett hur kunden loggade in.
+1. Kunden klickar på "Logga in med Google". Länken går till `GET /api/auth/google` på vår server, inte direkt till Google.
+2. Servern skapar `state` och ett PKCE-par: en slumpad `code_verifier` och en `code_challenge` som är SHA-256 av den, base64url-kodad. Båda sparas i `httpOnly`-cookies (`oauth_state` och `oauth_verifier`) i 10 minuter, med sökvägen `/api/auth/google`.
+3. Servern skickar vidare till Google med `response_type=code`, `scope=openid email profile`, `state`, `code_challenge` och `code_challenge_method=S256`.
+4. Kunden loggar in hos Google och kommer tillbaka till `/api/auth/google/callback` med en `code` och samma `state`. Avbryter kunden skickar Google `error`, och vi redirectar till `/?error=cancelled`.
+5. Callbacken jämför `state` från Google med cookien. Saknas `code`, `state` eller `code_verifier`, eller matchar inte `state`, avvisas inloggningen med `/?error=state`. OAuth-cookiesen raderas oavsett utfall.
+6. Servern byter koden mot tokens hos Google. Anropet innehåller client secret och `code_verifier`.
+7. Vi läser kunden ur ID-token och kontrollerar `iss`, `aud` och `exp`. Zod validerar formatet. Kunden känns igen på `sub`, inte på e-post.
+8. Första gången skapas en kund med Googles `sub`. Nästa gång hittas samma kund via `sub`. Ett lösenordskonto med samma e-post slås inte ihop.
+9. Servern skapar en session: ett slumpat id sparas i tabellen `session` tillsammans med kundens id och en utgångstid. Cookien `linkin-park-store-se-cookie` får bara det slumpade id:t. Kunden skickas tillbaka till startsidan, inloggad.
+
+**Vad state och PKCE skyddar mot**
+
+Vi använder båda!
+
+`state` skyddar mot att någon annan startar en inloggning och lurar kundens webbläsare att slutföra den. Callbacken godtar bara ett `state` som matchar cookien som sattes när just den här webbläsaren började. Ett `state` från en annan inloggning matchar inte, och då avvisas anropet.
+
+PKCE skyddar auktoriseringskoden. Koden syns i redirect-URL:en. För att byta den mot tokens måste anroparen också skicka `code_verifier`. Den ligger bara i vår `httpOnly`-cookie och skickas aldrig till Google förrän i server-anropet. En stulen kod räcker därför inte.
+
+**Tokens**
+
+| Token | Vad den används till | Var den sparas | Hur länge den gäller |
+| --- | --- | --- | --- |
+| Auktoriseringskod (`code`) | Byts en gång mot tokens på servern | Bara i callback-URL:en, sparas inte | Kortlivad hos Google, i praktiken några minuter. Våra OAuth-cookies som hör till flödet gäller 10 minuter |
+| ID-token | Ger `sub`, e-post och namn. Vi kontrollerar `iss`, `aud` och `exp` | Läses på servern och sparas inte | Googles egen `exp` i token. Vi avvisar den om den har gått ut |
+| Access token | Kommer med i samma svar. Vi anropar inga Google-API:er efter inloggningen, så den används inte | Sparas inte. `access_type=online`, så vi får ingen refresh token | Googles giltighetstid. Den lämnar aldrig servern |
+| Shoppens cookie | Håller kunden inloggad. Värdet är sessions-id:t, som slås upp i tabellen `session` | `httpOnly`-cookie i webbläsaren. Själva sessionen ligger i databasen | 7 dagar, både cookien och `expires_at` |
+
+Googles tokens når aldrig webbläsarens JavaScript. Client secret finns bara på servern.
+
+**Designbeslut: server-session istället för JWT**
+
+Efter inloggningen håller shoppen kunden inloggad med en session, inte med en JWT. Cookien är ett slumpat id på 32 byte. Servern slår upp id:t och läser kunden därifrån. Ett ändrat cookievärde hittar ingen rad, så det går inte att logga in som en annan kund genom att skriva ett annat id i cookien.
+
+Jag valde session för att utloggning ska gälla direkt. `destroySession` raderar raden, och samma cookie slutar fungera även om någon har sparat värdet. En signerad JWT hade fortsatt vara giltig tills den gick ut, om vi inte också sparade den på servern. Då hade vi ändå haft en sessionstabell! Shoppen använder redan PostgreSQL, så sessionen kan ligga i samma databas. Både lösenordsinloggning och Google-inloggning slutar med `createSession()`. Därefter läser `getCurrentUser()` bara sessionscookien, så varukorg, checkout och logout fungerar likadant oavsett hur kunden loggade in.
 
 **Designbeslut: manuell JWT-dekodning istället för jsonwebtoken-paketet**
 
