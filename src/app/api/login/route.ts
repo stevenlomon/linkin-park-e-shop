@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { pool } from '@/lib/db';
-import { SESSION_COOKIE } from '@/lib/auth';
+import { createSession } from '@/lib/auth';
 
 export async function POST(req: Request) {
   try {
@@ -33,14 +32,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: 'not ok', reason: 'password' }, { status: 401 });
     }
 
-    // Här sätter vi cookien i användarens Browser!
-    (await cookies()).set(SESSION_COOKIE, String(user.id), {
-      httpOnly: true,                                 // JS kan inte läsa cookien (XSS)
-      secure: process.env.NODE_ENV === 'production',  // kräv HTTPS i produktion
-      sameSite: 'lax',                                // CSRF-skyff
-      path: '/',
-      maxAge: 60 * 60 * 24 * 7,                       // 7 dagar
-    });
+    // Cookien sätts *inte* här längre! Sessionen med cookies skapas på *servern*. Cookien får bara det slumpade sessions-id:t.
+    await createSession(user.id);
 
     return NextResponse.json({ success: 'ok', data: { id: user.id, username: user.username } });
 
