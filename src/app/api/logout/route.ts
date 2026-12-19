@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers'
-import { SESSION_COOKIE } from '@/lib/auth'
+import { destroySession } from '@/lib/auth';
 
 export async function POST() {
-  // "Log out" är så simpelt som att radera cookien för användaren!
-  (await cookies()).delete(SESSION_COOKIE);
+  // Utloggning raderar sessionsraden och cookien, så det sparade värdet inte går att återanvända
+  await destroySession();
   return NextResponse.json({ success: 'ok' });
-};
+}
