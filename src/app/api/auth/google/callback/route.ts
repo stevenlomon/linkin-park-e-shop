@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { exchangeCodeForTokens, decodeAndValidateIdToken } from '@/lib/integrations/auth/googleAdapter';
 import { pool } from '@/lib/db';
-import { SESSION_COOKIE } from '@/lib/auth';
+import { createSession } from '@/lib/auth';
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
 
@@ -52,15 +52,9 @@ export async function GET(req: Request) {
 
     const userId = result.rows[0].id;
 
-    // Allra sist skapar vi en session; samma cookie som vanlig inloggning.
-    // Viktigt här tydligen är Googles tokens *inte* ska sparas. De har gjort sitt jobb nu
-    cookieStore.set(SESSION_COOKIE, String(userId), {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 7, // 7 dagar, samma som vanlig login
-    });
+    // Allra sist skapar vi shoppens egen session, samma mekanism som vanlig inloggning.
+    // Googles tokens sparas inte. De har gjort sitt jobb nu, och cookien får bara sessions-id:t.
+    await createSession(userId);
 
     return NextResponse.redirect(APP_URL);
   } catch (err) {
